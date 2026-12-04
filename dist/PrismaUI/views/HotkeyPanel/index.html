@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <title>Hotkey Panel</title>
-    <link rel="stylesheet" href="css/hkp.css?v=26">
+    <link rel="stylesheet" href="css/hkp.css?v=27">
 </head>
 <body>
 <div id="hkp-root" class="hkp-hidden">
@@ -166,6 +166,10 @@
                 <div class="hkp-seg hkp-look-cats" id="hkp-look-cats"></div>
                 <input type="text" class="hkp-modal-input hkp-look-search" id="hkp-look-search" maxlength="40" placeholder="Search icons"
                        oninput="HKP.lookSearch(this.value)">
+                <!-- --Claude 2026-12-05: only where the page runs in a web browser (tablet / phone, offline editor) -->
+                <button class="hkp-btn hkp-hidden" id="hkp-look-import" onclick="HKP.lookImport()">Import picture...</button>
+                <input type="file" id="hkp-look-file" class="hkp-hidden" accept="image/*" multiple
+                       onchange="HKP.lookImportFiles(this.files)">
             </div>
             <div class="hkp-look-grid" id="hkp-look-icons"></div>
             <div class="hkp-look-status" id="hkp-look-status"></div>
@@ -269,6 +273,17 @@
                     <button class="hkp-btn" id="hkp-is-only" onclick="HKP.setIconStyle('only')">Icon only</button>
                 </div>
             </div>
+            <div class="hkp-setting-row" id="hkp-row-iconsize">
+                <div class="hkp-setting-label">
+                    Icon size
+                    <div class="hkp-setting-hint">How much of the key its icon fills. From 75% the icon fills the key from the middle and the name is drawn over it.</div>
+                </div>
+                <div class="hkp-setting-control">
+                    <input type="range" id="hkp-icon-size" min="30" max="100" step="5" value="70"
+                           oninput="HKP.setIconSize(this.value)">
+                    <span id="hkp-icon-size-val" class="hkp-scale-val">70%</span>
+                </div>
+            </div>
             <div class="hkp-setting-row" id="hkp-row-labelsize">
                 <div class="hkp-setting-label">
                     Label font size
@@ -326,6 +341,6 @@
 <script src="js/gkeys.js?v=1"></script>
 <script src="js/iconlib.js?v=1"></script>
 <script src="js/lineicons.js?v=1"></script>
-<script src="js/hkp.js?v=34"></script>
+<script src="js/hkp.js?v=35"></script>
 </body>
 </html>

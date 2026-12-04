@@ -167,6 +167,7 @@
             remotePort: 8950,
             scanConfigs: true,    // --Claude 2026-10-01: show mods' keys found in their config files
             colorStyle: 'fill',   // --Claude 2026-11-20: 'fill' = the key takes its colour, 'dot' = a coloured dot on a plain key
+            iconSize: 70,         // --Claude 2026-12-05: % of the key an icon fills, 30..100; 75 and up = the name is drawn over it
             panelGeom: null       // --Claude 2026-11-20: {x, y, w, h} screen fractions after a move / resize; null = centred
         },
         swatches: null,   // --Claude 2026-11-20: the 26 saved colour squares ('#rrggbbaa'); null = the original palette
@@ -728,7 +729,7 @@
         const withIcon = lbl.parentNode.classList.contains('hkp-has-icon');
         const base = withIcon ? Math.max(9, Math.round(labelSize() * 0.8)) : labelSize();
         const key = lbl.textContent + '|' + base + '|' + lbl.parentNode.clientWidth + 'x' + lbl.parentNode.clientHeight +
-            (withIcon ? '|i' + document.body.classList.contains('hkp-icon-only') : '');
+            (withIcon ? '|i' + document.body.classList.contains('hkp-icon-only') + '|' + iconSize() : '');
         if (lbl._fit === key) return;
         lbl.style.fontSize = withIcon ? base + 'px' : '';
         lbl.classList.remove('hkp-ovf');
@@ -1886,7 +1887,8 @@
         const kd = viewLayer(keyId, layer);
         const b = splitBorder(kd && kd.border);
         look = { keyId, layer, icon: (kd && kd.icon) || '', style: b ? b.s : '', col: b ? b.c : 'gold', noName: !!(kd && kd.noName),
-                 cat: 'all', q: '', hover: '' };
+                 cat: 'all', q: '', hover: '', note: '' };
+        document.getElementById('hkp-look-import').classList.toggle('hkp-hidden', !canImport());
         const name = kd && kd.label ? kd.label : '';
         document.getElementById('hkp-look-title').textContent = 'Icon and border  ·  ' + (KEY_CAPTION[keyId] || keyId) + (name ? '  ·  ' + name : '');
         document.getElementById('hkp-look-search').value = '';
@@ -1926,6 +1928,94 @@
     }
     function lookCat(cat) { if (!look) return; look.cat = cat; renderLookCats(); renderLookIcons(); }
     function lookSearch(q) { if (!look) return; look.q = String(q || ''); renderLookIcons(); }
+
+    // --Claude 2026-12-05: Import picture... - only where the host page gives window.hkpImportIcon(name, pngDataUrl)
+    // (tablet / phone remote, offline editor: a real web browser with a file picker; the game's page has none).
+    // The picture is shrunk here to 256 px at most and sent as PNG; the host saves it to Icons/Imported and answers
+    // { icon: {id, name, group, url}, icons: [the whole list] }.
+    const IMPORT_MAX_PX = 256, IMPORT_MAX_FILES = 20;
+    function canImport() { return typeof window.hkpImportIcon === 'function'; }
+    function lookImport() {
+        if (!look || !canImport()) return;
+        const f = document.getElementById('hkp-look-file');
+        f.value = '';
+        f.click();
+    }
+    function pictureName(fileName) {
+        const n = String(fileName || '').replace(/\.[^.]*$/, '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim();
+        return n.slice(0, 60) || 'Picture';
+    }
+    function shrinkPicture(file) {
+        return new Promise((resolve, reject) => {
+            const url = URL.createObjectURL(file), img = new Image();
+            img.onload = () => {
+                try {
+                    // an SVG without its own size is drawn at the largest size
+                    let w = img.naturalWidth || IMPORT_MAX_PX, h = img.naturalHeight || IMPORT_MAX_PX;
+                    const k = Math.min(1, IMPORT_MAX_PX / Math.max(w, h));
+                    const tw = Math.max(1, Math.round(w * k)), th = Math.max(1, Math.round(h * k));
+                    // halve step by step first: one big jump down leaves a picture grainy
+                    let src = img, sw = w, sh = h;
+                    while (sw / 2 >= tw * 1.5 && sh / 2 >= th * 1.5) {
+                        const c = document.createElement('canvas');
+                        c.width = Math.round(sw / 2); c.height = Math.round(sh / 2);
+                        const g = c.getContext('2d');
+                        g.imageSmoothingQuality = 'high';
+                        g.drawImage(src, 0, 0, c.width, c.height);
+                        src = c; sw = c.width; sh = c.height;
+                    }
+                    const out = document.createElement('canvas');
+                    out.width = tw; out.height = th;
+                    const g = out.getContext('2d');
+                    g.imageSmoothingQuality = 'high';
+                    g.drawImage(src, 0, 0, tw, th);
+                    resolve({ name: pictureName(file.name), data: out.toDataURL('image/png'), w: tw, h: th });
+                } catch (e) { reject(e); }
+                finally { URL.revokeObjectURL(url); }
+            };
+            img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('not a picture')); };
+            img.src = url;
+        });
+    }
+    // (a promise chain, not async/await: the game's page engine must still read this file)
+    function lookImportFiles(files) {
+        if (!look || !canImport() || !files || !files.length) return;
+        const list = Array.prototype.slice.call(files, 0, IMPORT_MAX_FILES), total = files.length;
+        let got = null, ok = 0;
+        const failed = [];
+        const one = (i) => {
+            if (!look) return;   // the picker was closed meanwhile
+            if (i >= list.length) { importDone(got, ok, failed, total); return; }
+            look.note = 'Importing ' + (i + 1) + ' of ' + list.length + '...';
+            lookStatus();
+            shrinkPicture(list[i])
+                .then(pic => window.hkpImportIcon(pic.name, pic.data))
+                .then(r => {
+                    if (r && Array.isArray(r.icons)) setUserIcons(r.icons);
+                    if (r && r.icon && r.icon.id) { got = got || String(r.icon.id); ok++; }
+                    else failed.push(list[i].name);
+                })
+                .catch(() => { failed.push(list[i].name); })
+                .then(() => one(i + 1));
+        };
+        one(0);
+    }
+    function importDone(got, ok, failed, total) {
+        if (!look) return;
+        // the first imported picture goes on the key straight away (Save keeps it)
+        if (got) {
+            look.icon = got.startsWith('u:') ? got : 'u:' + got;
+            look.cat = 'user'; look.q = '';
+            document.getElementById('hkp-look-search').value = '';
+            renderLookCats(); renderLookIcons(); syncLookName(); renderLookPreview();
+            const grid = document.getElementById('hkp-look-icons'), sel = grid.querySelector('.hkp-look-cell.hkp-on');
+            if (sel) grid.scrollTop = Math.max(0, sel.offsetTop - grid.clientHeight / 2 + sel.offsetHeight / 2);
+        }
+        look.note = (ok ? 'Imported ' + ok + (ok === 1 ? ' picture' : ' pictures') + ' into Icons\\Imported.' : '') +
+            (failed.length ? (ok ? ' ' : '') + 'Could not import: ' + failed.join(', ') + '.' : '') +
+            (total > IMPORT_MAX_FILES ? ' Only the first ' + IMPORT_MAX_FILES + ' were taken.' : '');
+        lookStatus();
+    }
 
     function lookSections() {
         const S = [{ cat: 'menus', title: 'Menus', items: ICONLIB.menus.map(m => ['m:' + m[0], m[1]]) }];
@@ -1987,7 +2077,7 @@
         c.onmouseenter = () => { look.hover = name; lookStatus(); };
         c.onmouseleave = () => { look.hover = ''; lookStatus(); };
         c.onclick = () => {
-            look.icon = ref;
+            look.icon = ref; look.note = '';
             document.querySelectorAll('#hkp-look-icons .hkp-look-cell').forEach(x => x.classList.toggle('hkp-on', x === c));
             syncLookName(); renderLookPreview(); lookStatus();
         };
@@ -2028,6 +2118,7 @@
         const el = document.getElementById('hkp-look-status');
         if (!el || !look) return;
         if (look.hover) { el.textContent = look.hover; return; }
+        if (look.note) { el.textContent = look.note; return; }
         const b = BORDERS.find(x => x[0] === look.style);
         const named = RING_COLOURS.find(x => x[0] === look.col);
         el.textContent = 'Icon: ' + (iconName(look.icon) || 'none') + (look.icon && look.noName ? ', no name' : '') + '   ·   Border: ' +
@@ -2069,6 +2160,32 @@
     function setIconStyle(v) {
         state.settings.iconStyle = v === 'only' ? 'only' : 'both';
         applyIconStyle(); syncIconStyle(); refitAll(); save();
+    }
+    // --Claude 2026-12-05: Settings > Icon size, 30..100 % of the key. Below ICON_OVER the icon sits above the name;
+    // from ICON_OVER up it fills the key from the middle and the name is drawn over it (body.hkp-icon-over).
+    const ICON_OVER = 75;
+    function iconSize() {
+        const v = Math.round(Number(state.settings.iconSize));
+        return v >= 30 && v <= 100 ? v : 70;
+    }
+    function applyIconSize() {
+        const s = iconSize();
+        document.documentElement.style.setProperty('--hkp-icon-size', (s / 100).toFixed(2));
+        document.body.classList.toggle('hkp-icon-over', s >= ICON_OVER);
+        const v = document.getElementById('hkp-icon-size-val');
+        if (v) v.textContent = s + '%';
+    }
+    function syncIconSize() {
+        const r = document.getElementById('hkp-icon-size');
+        if (r) r.value = iconSize();
+        applyIconSize();
+    }
+    function setIconSize(val) {
+        state.settings.iconSize = Math.max(30, Math.min(100, Math.round(Number(val) || 70)));
+        applyIconSize();
+        if (REMOTE && window.HKP_REMOTE_LABEL) window.HKP_REMOTE_LABEL.fit(); else refitAll();
+        if (look) renderLookPreview();
+        save();
     }
 
     // ---------------------------------------------------------------
@@ -2240,6 +2357,7 @@
         syncScanStatus();
         syncColorStyle();
         syncIconStyle();
+        syncIconSize();
     }
     // --Claude 2026-11-20: Key colours = Fill (the whole key) or Dot (a dot in the corner of a plain key;
     // keeps the panel even and leaves room for icons). Stack cards go plain in Dot mode too.
@@ -3226,7 +3344,7 @@
                     }
                     if (!Object.keys(k.layers).length) delete state.keys[keyId];
                 }
-                renderSwatches(); applyIconStyle(); applyColorStyle(); applyGeom(); renderProfiles(); refreshAll(); updateModifierBadge(); applyTapModeBg(); applyLabelSize(); applyPanelScale(); applyPanelOpacity(); applyFont(); syncFontButton(); updateSwatchBarLabel();
+                renderSwatches(); applyIconStyle(); applyIconSize(); applyColorStyle(); applyGeom(); renderProfiles(); refreshAll(); updateModifierBadge(); applyTapModeBg(); applyLabelSize(); applyPanelScale(); applyPanelOpacity(); applyFont(); syncFontButton(); updateSwatchBarLabel();
                 if (settingsOpen) syncSettingsInputs();
                 // Tell the DLL about the persisted toggle key so its input
                 // sink knows which key opens the panel. (Replaces what the old
@@ -3272,6 +3390,7 @@
         toggleSettings, setToggleEnabled, startBindToggleKey, exitColorMode, cycleTapMode, setLabelSize, setColorStyle, resetGeom,
         openColourWheel, closeColourWheel, cwSave, cwUse, cwHexInput,
         openLook, closeLook, lookSave, lookClear, lookCat, lookSearch, lookName, setIconStyle, setUserIcons,
+        setIconSize, lookImport, lookImportFiles,
         layout: () => layoutKeyboard(),
         setPanelScale, previewPanelScale, setPanelOpacity,
         setFonts, toggleFontDD, pickFont,

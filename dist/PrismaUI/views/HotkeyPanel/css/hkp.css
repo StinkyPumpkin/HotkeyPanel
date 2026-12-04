@@ -1148,13 +1148,16 @@ body.hkp-resizing, body.hkp-resizing * { cursor: nwse-resize !important; }
 /* the icon: a picture (background, scaled to fit) or a line icon (SVG in the key's text colour) */
 .hkp-key-icon { display: none; position: relative; pointer-events: none; background: center / contain no-repeat; }
 .hkp-key-icon svg { display: block; width: 100%; height: 100%; overflow: visible; }
-/* keyboard keys: the icon fills the room above the name */
+/* keyboard keys: the icon sits above the name, --hkp-icon-size (Settings > Icon size, 0.3..1) of the key's height;
+   it gives way (shrinks) before the name does */
 .hkp-key.hkp-has-icon { flex-direction: column; justify-content: center; gap: 2px; }
-.hkp-key.hkp-has-icon > .hkp-key-icon { display: block; flex: 1 1 0; min-height: 0; width: 100%; }
+.hkp-key.hkp-has-icon > .hkp-key-icon { display: block; flex: 0 1 auto; min-height: 0; width: 100%;
+    height: calc(var(--hkp-icon-size, 0.7) * 100%); }
 .hkp-key.hkp-has-icon > .hkp-key-label { flex: 0 0 auto; max-height: 48%; }
 .hkp-key.hkp-has-icon > .hkp-key-label.hkp-empty { display: none; }
-/* mouse boxes: the icon sits left of the name */
-.hkp-m-input > .hkp-key-icon { flex: none; width: 2em; height: 2em; font-size: var(--hkp-label-size, 18px); margin-right: 2px; }
+/* mouse boxes: the icon sits left of the name (2em at the default size) */
+.hkp-m-input > .hkp-key-icon { flex: none; width: calc(2.85em * var(--hkp-icon-size, 0.7)); height: calc(2.85em * var(--hkp-icon-size, 0.7));
+    font-size: var(--hkp-label-size, 18px); margin-right: 2px; }
 .hkp-m-input.hkp-has-icon > .hkp-key-icon { display: block; }
 .hkp-m-input.hkp-has-icon > .hkp-m-label.hkp-empty { display: none; }
 /* Settings > Key icons > Icon only */
@@ -1164,6 +1167,33 @@ body.hkp-icon-only .hkp-m-input.hkp-has-icon { justify-content: center; }
 .hkp-has-icon.hkp-noname > .hkp-key-label, .hkp-has-icon.hkp-noname > .hkp-m-label { display: none; }
 .hkp-m-input.hkp-has-icon.hkp-noname { justify-content: center; }
 .hkp-dim > .hkp-key-icon, .hkp-dim > .hkp-ring { opacity: 0.35; }
+
+/* --Claude 2026-12-05: big icons (Icon size 75% and up, body.hkp-icon-over): the picture fills the key from its middle
+   and the name is drawn over it, at the bottom, light with a dark edge so it reads on any picture.
+   The key is its own stacking layer so the corner name, dot, "!" and border stay on top of the picture. */
+body.hkp-icon-over .hkp-key.hkp-has-icon, body.hkp-icon-over .hkp-m-input.hkp-has-icon { isolation: isolate; }
+body.hkp-icon-over .hkp-key.hkp-has-icon { z-index: 0; }
+body.hkp-icon-over .hkp-has-icon > .hkp-key-icon {
+    position: absolute; left: 50%; top: 50%; flex: none; margin: 0;
+    width: calc(var(--hkp-icon-size, 1) * 100%); height: calc(var(--hkp-icon-size, 1) * 100%);
+    transform: translate(-50%, -50%);
+}
+body.hkp-icon-over .hkp-has-icon > .hkp-ring, body.hkp-icon-over .hkp-has-icon > .hkp-key-cap,
+body.hkp-icon-over .hkp-has-icon > .hkp-dot, body.hkp-icon-over .hkp-has-icon > .hkp-conflict-badge { z-index: 1; }
+body.hkp-icon-over .hkp-key.hkp-has-icon > .hkp-key-label {
+    position: absolute; left: 0; right: 0; bottom: 0; z-index: 1;
+    max-height: 62%; padding: 0.5em 4px 4px; box-sizing: border-box;
+    color: #f6f1e6; --kbg: #16130f;
+    text-shadow: 0 0 2px #000, 0 0 2px #000, 0 1px 3px rgba(0, 0, 0, 0.9);
+    background: linear-gradient(180deg, rgba(10, 8, 6, 0), rgba(10, 8, 6, 0.66) 0.55em);
+    border-radius: 0 0 3px 3px;
+}
+body.hkp-icon-over .hkp-m-input.hkp-has-icon > .hkp-m-label {
+    position: relative; z-index: 1; color: #f6f1e6; --kbg: #16130f;
+    text-shadow: 0 0 2px #000, 0 0 2px #000, 0 1px 3px rgba(0, 0, 0, 0.9);
+}
+/* the corner key name and the dot stay readable over a picture */
+body.hkp-icon-over .hkp-has-icon > .hkp-key-cap { color: rgba(246, 241, 230, 0.92); text-shadow: 0 0 2px #000, 0 1px 2px #000; }
 
 /* the border: a layer under the text, inside the key. --ring = its colour. */
 .hkp-ring { display: none; position: absolute; left: 0; top: 0; right: 0; bottom: 0; border-radius: 5px; pointer-events: none; }
@@ -1227,6 +1257,7 @@ body.hkp-icon-only .hkp-m-input.hkp-has-icon { justify-content: center; }
 .hkp-look-bar .hkp-cw-label { margin: 0; }
 .hkp-look-cats .hkp-btn { min-width: 0; padding: 0 12px; }
 .hkp-look-search { width: 190px; margin: 0 0 0 auto; padding: 6px 10px; font-size: 13px; }
+#hkp-look-import { flex: none; }
 .hkp-look-grid {
     display: grid; grid-template-columns: repeat(11, minmax(0, 1fr)); gap: 6px; align-content: start;
     position: relative; flex: 0 1 340px; min-height: 110px; overflow-y: auto; padding: 6px;
