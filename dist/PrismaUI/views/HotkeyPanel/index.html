@@ -284,6 +284,16 @@
                     <span id="hkp-icon-size-val" class="hkp-scale-val">70%</span>
                 </div>
             </div>
+            <div class="hkp-setting-row" id="hkp-row-iconfit">
+                <div class="hkp-setting-label">
+                    Pictures on keys
+                    <div class="hkp-setting-hint">Whole picture: the picture fits inside its space and leaves bands where its shape differs from the key. Fill the key: it covers its space and the edges that stick out are cut off. Line icons always show whole.</div>
+                </div>
+                <div class="hkp-setting-control hkp-seg">
+                    <button class="hkp-btn" id="hkp-if-fit" onclick="HKP.setIconFit('fit')">Whole picture</button>
+                    <button class="hkp-btn" id="hkp-if-fill" onclick="HKP.setIconFit('fill')">Fill the key</button>
+                </div>
+            </div>
             <div class="hkp-setting-row" id="hkp-row-labelsize">
                 <div class="hkp-setting-label">
                     Label font size

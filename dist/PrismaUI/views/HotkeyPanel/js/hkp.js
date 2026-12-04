@@ -168,6 +168,7 @@
             scanConfigs: true,    // --Claude 2026-10-01: show mods' keys found in their config files
             colorStyle: 'fill',   // --Claude 2026-11-20: 'fill' = the key takes its colour, 'dot' = a coloured dot on a plain key
             iconSize: 70,         // --Claude 2026-12-05: % of the key an icon fills, 30..100; 75 and up = the name is drawn over it
+            iconFit: 'fit',       // --Claude 2026-12-05: pictures 'fit' (whole) or 'fill' (cover the key, edges cut off)
             panelGeom: null       // --Claude 2026-11-20: {x, y, w, h} screen fractions after a move / resize; null = centred
         },
         swatches: null,   // --Claude 2026-11-20: the 26 saved colour squares ('#rrggbbaa'); null = the original palette
@@ -1569,6 +1570,8 @@
         const items = buildExtItems(keyId, layer);
         if (!hasExt) items.push({ label: 'Edit name…', action: () => startEditName(keyId, layer) });
         items.push({ label: 'Icon and border…', action: () => openLook(keyId) });
+        const nt = nameToggleItem(keyId, layer);
+        if (nt) items.push(nt);
         items.push(
             { label: isMod ? 'Unmark as modifier' : 'Mark as modifier',
               action: () => toggleModifierFlag(keyId) },
@@ -1632,7 +1635,17 @@
             });
         }
         items.push({ sep: true }, { label: 'Icon and border…', action: () => openLook(keyId) });
+        const nt = nameToggleItem(keyId, layer);
+        if (nt) items.push(nt);
         return items;
+    }
+    // --Claude 2026-12-05: hide / show the name on one key that has an icon (a picture that carries its own text);
+    // a key without an icon never goes blank, so it gets no such item
+    function nameToggleItem(keyId, layer) {
+        const kd = viewLayer(keyId, layer);
+        if (!kd || !kd.icon || !iconInfo(kd.icon)) return null;
+        return { label: kd.noName ? 'Show name on this key' : 'Hide name on this key (picture only)',
+                 action: () => setLook(keyId, layer, kd.icon, kd.border || '', !kd.noName) };
     }
 
     function toggleModifierFlag(keyId) {
@@ -1929,12 +1942,17 @@
     function lookCat(cat) { if (!look) return; look.cat = cat; renderLookCats(); renderLookIcons(); }
     function lookSearch(q) { if (!look) return; look.q = String(q || ''); renderLookIcons(); }
 
-    // --Claude 2026-12-05: Import picture... - only where the host page gives window.hkpImportIcon(name, pngDataUrl)
-    // (tablet / phone remote, offline editor: a real web browser with a file picker; the game's page has none).
-    // The picture is shrunk here to 256 px at most and sent as PNG; the host saves it to Icons/Imported and answers
-    // { icon: {id, name, group, url}, icons: [the whole list] }.
-    const IMPORT_MAX_PX = 256, IMPORT_MAX_FILES = 20;
+    // --Claude 2026-12-05: importing pictures - only where the host page gives window.hkpImportIcon(name, dataUrl)
+    // (tablet / phone remote, offline editor: a real web browser; the game's page has no file picker and gets no
+    // dropped files). Ways in: the picker's "Import picture..." button, or pictures dragged onto the page.
+    // Any picture the browser can read goes in (PNG, JPG, WebP, GIF = first frame, BMP, SVG, AVIF); it is shrunk
+    // here to IMPORT_MAX_PX on its longest side and sent as PNG when it has see-through parts, else as JPG
+    // (photos and generated art are many times smaller as JPG). The host saves it in the Icons folder
+    // ("Your icons") and answers { icon: {id, name, group, url}, icons: [the whole list] }.
+    const IMPORT_MAX_PX = 512, IMPORT_MAX_FILES = 20;
+    const PICTURE_EXT = /\.(png|jpe?g|webp|gif|bmp|svg|avif)$/i;
     function canImport() { return typeof window.hkpImportIcon === 'function'; }
+    function isPictureFile(f) { return !!f && (/^image\//.test(f.type || '') || PICTURE_EXT.test(f.name || '')); }
     function lookImport() {
         if (!look || !canImport()) return;
         const f = document.getElementById('hkp-look-file');
@@ -1950,9 +1968,10 @@
             const url = URL.createObjectURL(file), img = new Image();
             img.onload = () => {
                 try {
-                    // an SVG without its own size is drawn at the largest size
-                    let w = img.naturalWidth || IMPORT_MAX_PX, h = img.naturalHeight || IMPORT_MAX_PX;
-                    const k = Math.min(1, IMPORT_MAX_PX / Math.max(w, h));
+                    // an SVG is drawn at the largest size (it has no pixels of its own to keep)
+                    const isSvg = /svg/i.test(file.type || '') || /\.svg$/i.test(file.name || '');
+                    const w = img.naturalWidth || IMPORT_MAX_PX, h = img.naturalHeight || IMPORT_MAX_PX;
+                    const k = isSvg ? IMPORT_MAX_PX / Math.max(w, h) : Math.min(1, IMPORT_MAX_PX / Math.max(w, h));
                     const tw = Math.max(1, Math.round(w * k)), th = Math.max(1, Math.round(h * k));
                     // halve step by step first: one big jump down leaves a picture grainy
                     let src = img, sw = w, sh = h;
@@ -1969,7 +1988,11 @@
                     const g = out.getContext('2d');
                     g.imageSmoothingQuality = 'high';
                     g.drawImage(src, 0, 0, tw, th);
-                    resolve({ name: pictureName(file.name), data: out.toDataURL('image/png'), w: tw, h: th });
+                    const px = g.getImageData(0, 0, tw, th).data;
+                    let seeThrough = false;
+                    for (let i = 3; i < px.length; i += 4) if (px[i] < 255) { seeThrough = true; break; }
+                    const data = seeThrough ? out.toDataURL('image/png') : out.toDataURL('image/jpeg', 0.9);
+                    resolve({ name: pictureName(file.name), data, w: tw, h: th });
                 } catch (e) { reject(e); }
                 finally { URL.revokeObjectURL(url); }
             };
@@ -1977,22 +2000,23 @@
             img.src = url;
         });
     }
+    // Imports the pictures one after the other: report(text) while it runs, done(firstId, ok, failed, total) at the end;
+    // stop() true = give up (the picker was closed).
     // (a promise chain, not async/await: the game's page engine must still read this file)
-    function lookImportFiles(files) {
-        if (!look || !canImport() || !files || !files.length) return;
-        const list = Array.prototype.slice.call(files, 0, IMPORT_MAX_FILES), total = files.length;
+    function importPictures(files, report, done, stop) {
+        const all = Array.prototype.slice.call(files || []);
+        const list = all.slice(0, IMPORT_MAX_FILES);
         let got = null, ok = 0;
         const failed = [];
         const one = (i) => {
-            if (!look) return;   // the picker was closed meanwhile
-            if (i >= list.length) { importDone(got, ok, failed, total); return; }
-            look.note = 'Importing ' + (i + 1) + ' of ' + list.length + '...';
-            lookStatus();
+            if (stop && stop()) return;
+            if (i >= list.length) { done(got, ok, failed, all.length); return; }
+            report('Importing ' + (i + 1) + ' of ' + list.length + '...');
             shrinkPicture(list[i])
                 .then(pic => window.hkpImportIcon(pic.name, pic.data))
                 .then(r => {
                     if (r && Array.isArray(r.icons)) setUserIcons(r.icons);
-                    if (r && r.icon && r.icon.id) { got = got || String(r.icon.id); ok++; }
+                    if (r && r.icon && r.icon.id) { const id = String(r.icon.id); got = got || (id.startsWith('u:') ? id : 'u:' + id); ok++; }
                     else failed.push(list[i].name);
                 })
                 .catch(() => { failed.push(list[i].name); })
@@ -2000,22 +2024,101 @@
         };
         one(0);
     }
-    function importDone(got, ok, failed, total) {
+    function importMessage(ok, failed, total) {
+        return (ok ? 'Added ' + ok + (ok === 1 ? ' picture' : ' pictures') + ' to Your icons.' : '') +
+            (failed.length ? (ok ? ' ' : '') + 'Could not read: ' + failed.join(', ') + '.' : '') +
+            (total > IMPORT_MAX_FILES ? ' Only the first ' + IMPORT_MAX_FILES + ' were taken.' : '');
+    }
+    function lookImportFiles(files) {
+        if (!look || !canImport() || !files || !files.length) return;
+        importPictures(files, t => { if (look) { look.note = t; lookStatus(); } }, lookImportDone, () => !look);
+    }
+    function lookImportDone(got, ok, failed, total) {
         if (!look) return;
         // the first imported picture goes on the key straight away (Save keeps it)
         if (got) {
-            look.icon = got.startsWith('u:') ? got : 'u:' + got;
+            look.icon = got;
             look.cat = 'user'; look.q = '';
             document.getElementById('hkp-look-search').value = '';
             renderLookCats(); renderLookIcons(); syncLookName(); renderLookPreview();
             const grid = document.getElementById('hkp-look-icons'), sel = grid.querySelector('.hkp-look-cell.hkp-on');
             if (sel) grid.scrollTop = Math.max(0, sel.offsetTop - grid.clientHeight / 2 + sel.offsetHeight / 2);
         }
-        look.note = (ok ? 'Imported ' + ok + (ok === 1 ? ' picture' : ' pictures') + ' into Icons\\Imported.' : '') +
-            (failed.length ? (ok ? ' ' : '') + 'Could not import: ' + failed.join(', ') + '.' : '') +
-            (total > IMPORT_MAX_FILES ? ' Only the first ' + IMPORT_MAX_FILES + ' were taken.' : '');
+        look.note = importMessage(ok, failed, total);
         lookStatus();
     }
+
+    // ---- pictures dragged onto the page (tablet / offline editor) ----
+    // Dropped on a key: added to Your icons and put on that key (its border and "hide name" stay).
+    // Dropped while the picker is open: as "Import picture...". Anywhere else: only added to Your icons.
+    let dropKey = null, toastTimer = 0;
+    function toast(text, keep) {
+        let t = document.getElementById('hkp-toast');
+        if (!t) { t = document.createElement('div'); t.id = 'hkp-toast'; document.body.appendChild(t); }
+        t.textContent = text;
+        t.classList.add('hkp-on');
+        clearTimeout(toastTimer);
+        if (!keep) toastTimer = setTimeout(() => t.classList.remove('hkp-on'), 4500);
+    }
+    function isFileDrag(e) {
+        const t = e.dataTransfer && e.dataTransfer.types;
+        return !!t && Array.prototype.indexOf.call(t, 'Files') >= 0;
+    }
+    function dropKeyAt(x, y) {
+        if (look) return null;
+        const el = document.elementFromPoint(x, y);
+        const k = el && el.closest ? el.closest('.hkp-key[data-key-id], .hkp-m-input[data-key-id]') : null;
+        return k && !isReservedKey(k.getAttribute('data-key-id')) ? k : null;
+    }
+    function dropHint() {
+        let h = document.getElementById('hkp-drop-hint');
+        if (!h) { h = document.createElement('div'); h.id = 'hkp-drop-hint'; document.body.appendChild(h); }
+        const id = dropKey && dropKey.getAttribute('data-key-id');
+        h.textContent = look ? 'Drop to add the pictures to Your icons and use the first on this key'
+            : id ? 'Drop to put the picture on ' + (KEY_CAPTION[id] || id) + ' (it is added to Your icons too)'
+            : 'Drop on a key to put the picture on it, anywhere else to add it to Your icons';
+    }
+    function setDropKey(k) {
+        if (dropKey !== k) {
+            if (dropKey) dropKey.classList.remove('hkp-drop-target');
+            dropKey = k;
+            if (k) k.classList.add('hkp-drop-target');
+        }
+        dropHint();
+    }
+    function endDrop() { setDropKey(null); document.body.classList.remove('hkp-dropping'); }
+    function dropPictures(files, keyEl) {
+        const all = Array.prototype.slice.call(files || []);
+        const pics = all.filter(isPictureFile);
+        if (!pics.length) { toast('Only pictures can be added here (PNG, JPG, WebP, GIF, BMP, SVG).'); return; }
+        const skipped = all.length - pics.length;
+        if (look) { lookImportFiles(pics); return; }
+        const keyId = keyEl ? keyEl.getAttribute('data-key-id') : null, layer = currentLayerId();
+        importPictures(pics, t => toast(t, true), (got, ok, failed, total) => {
+            if (got && keyId) {
+                const kd = viewLayer(keyId, layer);
+                setLook(keyId, layer, got, (kd && kd.border) || '', !!(kd && kd.noName));
+            }
+            toast(importMessage(ok, failed, total) +
+                (got && keyId ? ' ' + (ok > 1 ? 'The first one is' : 'It is') + ' on ' + (KEY_CAPTION[keyId] || keyId) + '.' : '') +
+                (skipped ? ' ' + skipped + ' other ' + (skipped === 1 ? 'file was' : 'files were') + ' not a picture.' : ''));
+        });
+    }
+    document.addEventListener('dragover', (e) => {
+        if (!canImport() || !isFileDrag(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        document.body.classList.add('hkp-dropping');
+        setDropKey(dropKeyAt(e.clientX, e.clientY));
+    });
+    document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) endDrop(); });
+    document.addEventListener('drop', (e) => {
+        if (!canImport() || !isFileDrag(e)) return;
+        e.preventDefault();
+        const k = dropKey;
+        endDrop();
+        dropPictures(e.dataTransfer.files, k);
+    });
 
     function lookSections() {
         const S = [{ cat: 'menus', title: 'Menus', items: ICONLIB.menus.map(m => ['m:' + m[0], m[1]]) }];
@@ -2062,7 +2165,8 @@
             n.textContent = look.cat === 'user' && !userIcons.length
                 ? 'No pictures of your own yet. Put PNG, JPG or SVG files in a folder named Icons at the top of a mod ' +
                   '(Data\\Icons; with MO2 best a mod of their own). Folders in there become groups here. ' +
-                  'They show the next time the panel opens.'
+                  'They show the next time the panel opens.' +
+                  (canImport() ? ' Here you can also drag pictures onto this window, or use Import picture...' : '')
                 : 'Nothing found.';
             grid.appendChild(n);
         }
@@ -2179,6 +2283,21 @@
         const r = document.getElementById('hkp-icon-size');
         if (r) r.value = iconSize();
         applyIconSize();
+    }
+    // --Claude 2026-12-05: Settings > Pictures on keys: 'fit' = the whole picture (bands where its shape differs from
+    // the key), 'fill' = it covers its space, edges cut off (body.hkp-icon-fill; line icons always whole)
+    function iconFit() { return state.settings.iconFit === 'fill' ? 'fill' : 'fit'; }
+    function applyIconFit() { document.body.classList.toggle('hkp-icon-fill', iconFit() === 'fill'); }
+    function syncIconFit() {
+        const a = document.getElementById('hkp-if-fit'), b = document.getElementById('hkp-if-fill');
+        if (a) a.classList.toggle('hkp-on', iconFit() === 'fit');
+        if (b) b.classList.toggle('hkp-on', iconFit() === 'fill');
+    }
+    function setIconFit(v) {
+        state.settings.iconFit = v === 'fill' ? 'fill' : 'fit';
+        applyIconFit(); syncIconFit();
+        if (look) renderLookPreview();
+        save();
     }
     function setIconSize(val) {
         state.settings.iconSize = Math.max(30, Math.min(100, Math.round(Number(val) || 70)));
@@ -2358,6 +2477,7 @@
         syncColorStyle();
         syncIconStyle();
         syncIconSize();
+        syncIconFit();
     }
     // --Claude 2026-11-20: Key colours = Fill (the whole key) or Dot (a dot in the corner of a plain key;
     // keeps the panel even and leaves room for icons). Stack cards go plain in Dot mode too.
@@ -3344,7 +3464,7 @@
                     }
                     if (!Object.keys(k.layers).length) delete state.keys[keyId];
                 }
-                renderSwatches(); applyIconStyle(); applyIconSize(); applyColorStyle(); applyGeom(); renderProfiles(); refreshAll(); updateModifierBadge(); applyTapModeBg(); applyLabelSize(); applyPanelScale(); applyPanelOpacity(); applyFont(); syncFontButton(); updateSwatchBarLabel();
+                renderSwatches(); applyIconStyle(); applyIconSize(); applyIconFit(); applyColorStyle(); applyGeom(); renderProfiles(); refreshAll(); updateModifierBadge(); applyTapModeBg(); applyLabelSize(); applyPanelScale(); applyPanelOpacity(); applyFont(); syncFontButton(); updateSwatchBarLabel();
                 if (settingsOpen) syncSettingsInputs();
                 // Tell the DLL about the persisted toggle key so its input
                 // sink knows which key opens the panel. (Replaces what the old
@@ -3390,7 +3510,7 @@
         toggleSettings, setToggleEnabled, startBindToggleKey, exitColorMode, cycleTapMode, setLabelSize, setColorStyle, resetGeom,
         openColourWheel, closeColourWheel, cwSave, cwUse, cwHexInput,
         openLook, closeLook, lookSave, lookClear, lookCat, lookSearch, lookName, setIconStyle, setUserIcons,
-        setIconSize, lookImport, lookImportFiles,
+        setIconSize, setIconFit, lookImport, lookImportFiles,
         layout: () => layoutKeyboard(),
         setPanelScale, previewPanelScale, setPanelOpacity,
         setFonts, toggleFontDD, pickFont,
