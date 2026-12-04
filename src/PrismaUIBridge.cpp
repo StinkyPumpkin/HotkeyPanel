@@ -468,6 +468,9 @@ static void SetRemoteHooks() {
             });
         }
     };
+    // --Claude 2026-12-05: a tablet added a picture - the in-game page gets the new list now (its own worker thread),
+    // so a key the tablet just gave that picture shows it here too
+    hooks.iconsChanged = []() { SendUserIcons(); };
     RemoteServer::SetHooks(std::move(hooks));
 }
 

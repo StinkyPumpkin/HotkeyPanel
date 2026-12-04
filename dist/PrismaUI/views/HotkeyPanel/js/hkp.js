@@ -2026,7 +2026,7 @@
     }
     function importMessage(ok, failed, total) {
         return (ok ? 'Added ' + ok + (ok === 1 ? ' picture' : ' pictures') + ' to Your icons.' : '') +
-            (failed.length ? (ok ? ' ' : '') + 'Could not read: ' + failed.join(', ') + '.' : '') +
+            (failed.length ? (ok ? ' ' : '') + 'Could not add: ' + failed.join(', ') + '.' : '') +
             (total > IMPORT_MAX_FILES ? ' Only the first ' + IMPORT_MAX_FILES + ' were taken.' : '');
     }
     function lookImportFiles(files) {

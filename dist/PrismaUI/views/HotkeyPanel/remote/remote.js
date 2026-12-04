@@ -145,6 +145,21 @@
         post('/api/move', payload).catch(() => setConn(false));
     };
 
+    // --Claude 2026-12-05: Import picture... / pictures dropped on this page. The panel hands over a PNG or JPG data
+    // URL (already shrunk); the game saves its bytes in Data/Icons ("Your icons") and answers { icon, icons }.
+    window.hkpImportIcon = function (name, dataUrl) {
+        return fetch(dataUrl)
+            .then((r) => r.blob())
+            .then((blob) => fetch('/api/importicon?name=' + encodeURIComponent(name), {
+                method: 'POST', body: blob, cache: 'no-store',
+                headers: { 'Content-Type': blob.type || 'application/octet-stream' }
+            }))
+            .then((r) => r.json().catch(() => ({})).then((j) => {
+                if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+                return j;
+            }), (e) => { setConn(false); throw e; });
+    };
+
     // ESC on a hardware keyboard closes the in-game panel; on the tablet it stays up.
     window.hkpCloseUI = function () {
         setTimeout(() => window.HKP.show(), 0);

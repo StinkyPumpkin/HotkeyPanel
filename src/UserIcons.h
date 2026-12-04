@@ -36,4 +36,10 @@ namespace UserIcons
 
     // One picture by its relative path (forward slashes), only inside the folder and only picture files.
     bool Read(const std::string& rel, std::string& data, std::string& mime);
+
+    // --Claude 2026-12-05: a picture added from the tablet / phone page (Import picture..., or dropped on it): PNG or
+    // JPG bytes, saved at the top of the folder ("Your icons") as <name>.png / .jpg - under MO2 a new file lands in
+    // the overwrite folder. The name is cleaned and made unique ("name (2)"). `rel` = what was saved (forward
+    // slashes); false + `error` when nothing was saved.
+    bool Save(const std::string& name, const std::string& bytes, std::string& rel, std::string& error);
 }

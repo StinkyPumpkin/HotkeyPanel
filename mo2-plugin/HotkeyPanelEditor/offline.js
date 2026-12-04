@@ -52,6 +52,19 @@
     window.hkpMoveHotkey = gameOnly('Moving a mod\'s key');
     window.hkpScanConfigs = function (v) { if (v === 'rescan') toast('Rescanning mod config files only works in game'); };
     window.hkpPickKey = gameOnly('The MCM key picker');
+    // --Claude 2026-12-05: Import picture... / pictures dropped on this window. The panel hands over a PNG or JPG data
+    // URL (already shrunk); the editor saves it in MO2's overwrite/Icons ("Your icons") and answers { icon, icons }.
+    window.hkpImportIcon = function (name, dataUrl) {
+        return fetch(dataUrl)
+            .then((r) => r.blob())
+            .then((blob) => fetch('/api/importicon?name=' + encodeURIComponent(name), {
+                method: 'POST', body: blob, headers: { 'Content-Type': blob.type || 'application/octet-stream' }
+            }))
+            .then((r) => r.json().catch(() => ({})).then((j) => {
+                if (!r.ok) { toast(j.error || 'Picture not added', true); throw new Error(j.error || ('HTTP ' + r.status)); }
+                return j;
+            }), (e) => { toast('Picture not added: the editor is closed (open it again from MO2)', true); throw e; });
+    };
     // Esc / Tab with nothing open close the panel in game; here they leave it up (the page hid itself, which
     // left an empty page). The panel's x closes the editor window - changes are already saved. A normal
     // browser tab may refuse a page closing itself: then the panel comes back and says how.

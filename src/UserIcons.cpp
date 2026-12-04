@@ -35,10 +35,13 @@ namespace fs = std::filesystem;
 
 namespace
 {
-    // --Claude 2026-11-20: a picture bigger than 256 px on a side is sent
-    // shrunk to 256 (same shape, PNG), so a 1024 px picture costs the panel a sixteenth. The file itself is never
-    // changed. Windows' own picture codecs (WIC) do it; SVG (drawn, any size is sharp) goes as it is.
-    constexpr UINT kSide = 256;
+    // --Claude 2026-11-20: a picture bigger than kSide px on a side is sent shrunk to kSide (same shape), so a
+    // 2048 px picture costs the panel a sixteenth. The file itself is never changed. Windows' own picture codecs
+    // (WIC) do it; SVG (drawn, any size is sharp) goes as it is.
+    // --Claude 2026-12-05: 256 -> 512 (pictures that fill a whole key stay sharp at 4K), and a shrunk picture
+    // without see-through parts goes as JPG (photos / generated art: many times smaller than PNG). A picture
+    // already small enough is sent as it is, so a JPG the panel imported stays that JPG.
+    constexpr UINT kSide = 512;
     constexpr std::uintmax_t kMaxSource = 16u * 1024 * 1024;   // a bigger file is skipped
     constexpr std::uintmax_t kMaxFile = 2u * 1024 * 1024;      // sent as it is (not shrunk): at most this big
     constexpr std::size_t kMaxFiles = 400;
@@ -129,9 +132,46 @@ namespace
 
     enum class Shrunk { kDone, kFits, kFailed };
 
-    // The picture at most kSide x kSide (same shape), as PNG bytes. kFits = already small enough, kFailed = Windows
-    // has no codec for it (SVG, a WEBP without the codec) or the file is broken.
-    Shrunk ShrinkPicture(const fs::path& a_path, std::string& a_png)
+    // One picture (32bpp straight BGRA, or 24bpp BGR for JPG) encoded into bytes.
+    bool Encode(IWICImagingFactory* a_f, IWICBitmapSource* a_src, UINT a_w, UINT a_h, bool a_jpeg, std::string& a_out)
+    {
+        using Microsoft::WRL::ComPtr;
+        ComPtr<IStream> stream;
+        ComPtr<IWICBitmapEncoder> enc;
+        ComPtr<IWICBitmapFrameEncode> fe;
+        ComPtr<IPropertyBag2> props;
+        WICPixelFormatGUID pf = a_jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
+        if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
+            FAILED(a_f->CreateEncoder(a_jpeg ? GUID_ContainerFormatJpeg : GUID_ContainerFormatPng, nullptr, &enc)) ||
+            FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
+            FAILED(enc->CreateNewFrame(&fe, &props)))
+            return false;
+        if (a_jpeg && props) {
+            PROPBAG2 opt{};
+            opt.pstrName = const_cast<LPOLESTR>(L"ImageQuality");
+            VARIANT v{};   // zeroed = what VariantInit does, without oleaut32
+            v.vt = VT_R4;
+            v.fltVal = 0.9f;
+            props->Write(1, &opt, &v);
+        }
+        if (FAILED(fe->Initialize(props.Get())) || FAILED(fe->SetSize(a_w, a_h)) || FAILED(fe->SetPixelFormat(&pf)) ||
+            FAILED(fe->WriteSource(a_src, nullptr)) || FAILED(fe->Commit()) || FAILED(enc->Commit()))
+            return false;
+        HGLOBAL mem = nullptr;
+        if (FAILED(GetHGlobalFromStream(stream.Get(), &mem)) || !mem) return false;
+        STATSTG st{};
+        if (FAILED(stream->Stat(&st, STATFLAG_NONAME))) return false;
+        const auto* p = static_cast<const char*>(GlobalLock(mem));
+        if (!p) return false;
+        a_out.assign(p, static_cast<std::size_t>(st.cbSize.QuadPart));
+        GlobalUnlock(mem);
+        return true;
+    }
+
+    // The picture at most kSide x kSide (same shape): PNG when it has see-through parts, else JPG; a_mime says which.
+    // kFits = already small enough, kFailed = Windows has no codec for it (SVG, a WEBP without the codec) or the
+    // file is broken.
+    Shrunk ShrinkPicture(const fs::path& a_path, std::string& a_out, const char*& a_mime)
     {
         using Microsoft::WRL::ComPtr;
         const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -154,30 +194,39 @@ namespace
             FAILED(f->CreateBitmapScaler(&scaler)) ||
             FAILED(scaler->Initialize(conv.Get(), nw, nh, WICBitmapInterpolationModeHighQualityCubic)))
             return Shrunk::kFailed;
-        ComPtr<IWICFormatConverter> out;   // back to straight alpha for the PNG
-        if (FAILED(f->CreateFormatConverter(&out)) ||
-            FAILED(out->Initialize(scaler.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+        ComPtr<IWICFormatConverter> straight;   // back to straight alpha
+        ComPtr<IWICBitmap> bmp;                 // the shrunk pixels, kept to look at the alpha once
+        if (FAILED(f->CreateFormatConverter(&straight)) ||
+            FAILED(straight->Initialize(scaler.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
+            FAILED(f->CreateBitmapFromSource(straight.Get(), WICBitmapCacheOnLoad, &bmp)))
             return Shrunk::kFailed;
-        ComPtr<IStream> stream;
-        ComPtr<IWICBitmapEncoder> enc;
-        ComPtr<IWICBitmapFrameEncode> fe;
-        ComPtr<IPropertyBag2> props;
-        WICPixelFormatGUID pf = GUID_WICPixelFormat32bppBGRA;
-        if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) ||
-            FAILED(f->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)) ||
-            FAILED(enc->Initialize(stream.Get(), WICBitmapEncoderNoCache)) ||
-            FAILED(enc->CreateNewFrame(&fe, &props)) || FAILED(fe->Initialize(props.Get())) ||
-            FAILED(fe->SetSize(nw, nh)) || FAILED(fe->SetPixelFormat(&pf)) ||
-            FAILED(fe->WriteSource(out.Get(), nullptr)) || FAILED(fe->Commit()) || FAILED(enc->Commit()))
+        bool seeThrough = false;
+        {
+            ComPtr<IWICBitmapLock> lock;
+            const WICRect all{ 0, 0, static_cast<INT>(nw), static_cast<INT>(nh) };
+            UINT stride = 0, size = 0;
+            BYTE* px = nullptr;
+            if (FAILED(bmp->Lock(&all, WICBitmapLockRead, &lock)) || FAILED(lock->GetStride(&stride)) ||
+                FAILED(lock->GetDataPointer(&size, &px)) || !px)
+                return Shrunk::kFailed;
+            for (UINT y = 0; y < nh && !seeThrough; ++y) {
+                const BYTE* row = px + static_cast<std::size_t>(y) * stride;
+                for (UINT x = 0; x < nw; ++x) {
+                    if (row[x * 4 + 3] != 255) { seeThrough = true; break; }
+                }
+            }
+        }
+        if (seeThrough) {
+            if (!Encode(f.Get(), bmp.Get(), nw, nh, false, a_out)) return Shrunk::kFailed;
+            a_mime = "image/png";
+            return Shrunk::kDone;
+        }
+        ComPtr<IWICFormatConverter> rgb;
+        if (FAILED(f->CreateFormatConverter(&rgb)) ||
+            FAILED(rgb->Initialize(bmp.Get(), GUID_WICPixelFormat24bppBGR, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)) ||
+            !Encode(f.Get(), rgb.Get(), nw, nh, true, a_out))
             return Shrunk::kFailed;
-        HGLOBAL mem = nullptr;
-        if (FAILED(GetHGlobalFromStream(stream.Get(), &mem)) || !mem) return Shrunk::kFailed;
-        STATSTG st{};
-        if (FAILED(stream->Stat(&st, STATFLAG_NONAME))) return Shrunk::kFailed;
-        const auto* p = static_cast<const char*>(GlobalLock(mem));
-        if (!p) return Shrunk::kFailed;
-        a_png.assign(p, static_cast<std::size_t>(st.cbSize.QuadPart));
-        GlobalUnlock(mem);
+        a_mime = "image/jpeg";
         return Shrunk::kDone;
     }
 
@@ -209,9 +258,10 @@ namespace
         const char* mime = MimeOf(a_item.path);
         if (!mime) return false;
         std::string data;
-        const Shrunk s = std::string_view(mime) == "image/svg+xml" ? Shrunk::kFailed : ShrinkPicture(a_item.path, data);
+        const char* shrunkMime = nullptr;
+        const Shrunk s = std::string_view(mime) == "image/svg+xml" ? Shrunk::kFailed : ShrinkPicture(a_item.path, data, shrunkMime);
         if (s == Shrunk::kDone) {
-            mime = "image/png";
+            mime = shrunkMime;
         } else {
             if (a_item.size > kMaxFile) {
                 SKSE::log::warn("UserIcons: {} skipped - over 2 MB and Windows could not shrink it", a_item.rel);
@@ -321,4 +371,74 @@ bool UserIcons::Read(const std::string& a_rel, std::string& a_data, std::string&
     const auto t = fs::last_write_time(path, ec);
     const Item item{ a_rel, path, size, ec ? 0LL : static_cast<long long>(t.time_since_epoch().count()) };
     return Load(item, a_data, a_mime);   // shrunk like the game's copy
+}
+
+namespace
+{
+    // A file name from what the page sent: no path or Windows-forbidden characters, at most 60 bytes (never half
+    // a UTF-8 letter), no Windows device name (CON, COM1, ...); empty = "Picture".
+    std::string CleanName(const std::string& a_name)
+    {
+        std::string out;
+        for (unsigned char c : a_name) {
+            if (c < 0x20 || std::string_view("\\/:*?\"<>|").find(static_cast<char>(c)) != std::string_view::npos) c = ' ';
+            if (c == ' ' && (out.empty() || out.back() == ' ')) continue;
+            out += static_cast<char>(c);
+        }
+        if (out.size() > 60) {
+            std::size_t n = 60;
+            while (n > 0 && (static_cast<unsigned char>(out[n]) & 0xC0) == 0x80) --n;
+            out.resize(n);
+        }
+        while (!out.empty() && (out.back() == ' ' || out.back() == '.')) out.pop_back();
+        while (!out.empty() && (out.front() == ' ' || out.front() == '.')) out.erase(0, 1);
+        std::string up = out;
+        std::transform(up.begin(), up.end(), up.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+        static const char* kDevices[] = { "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
+                                          "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9" };
+        for (const char* d : kDevices)
+            if (up == d) { out += " picture"; break; }
+        return out.empty() ? std::string("Picture") : out;
+    }
+
+    std::mutex g_saveMx;   // two pictures with the same name at once still get two names
+}
+
+bool UserIcons::Save(const std::string& a_name, const std::string& a_bytes, std::string& a_rel, std::string& a_error)
+{
+    const auto b = [&](std::size_t i) { return static_cast<unsigned char>(a_bytes[i]); };
+    const bool png = a_bytes.size() >= 8 && a_bytes.compare(0, 8, std::string("\x89PNG\r\n\x1a\n", 8)) == 0;
+    const bool jpg = a_bytes.size() >= 3 && b(0) == 0xFF && b(1) == 0xD8 && b(2) == 0xFF;
+    if (!png && !jpg) { a_error = "not a PNG or JPG picture"; return false; }
+    if (a_bytes.size() > kMaxFile) { a_error = "bigger than 2 MB"; return false; }
+    try {
+        const std::string stem = CleanName(a_name);
+        const char* ext = png ? ".png" : ".jpg";
+        std::lock_guard lk(g_saveMx);
+        std::error_code ec;
+        const fs::path dir = Dir();
+        fs::create_directories(dir, ec);   // under MO2 a new folder / file lands in the overwrite folder
+        std::string pick;
+        for (int i = 1; i < 1000 && pick.empty(); ++i) {
+            const std::string s = i == 1 ? stem : stem + " (" + std::to_string(i) + ")";
+            bool taken = false;
+            for (const char* x : { ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg" }) {
+                if (fs::exists(dir / FromUtf8(s + x), ec)) { taken = true; break; }
+            }
+            if (!taken) pick = s;
+        }
+        if (pick.empty()) { a_error = "no free name for " + stem; return false; }
+        const fs::path path = dir / FromUtf8(pick + ext);
+        {
+            std::ofstream f(path, std::ios::binary | std::ios::trunc);
+            if (!f) { a_error = "cannot write in the Icons folder"; return false; }
+            f.write(a_bytes.data(), static_cast<std::streamsize>(a_bytes.size()));
+            if (!f) { a_error = "writing the picture failed"; return false; }
+        }
+        a_rel = pick + ext;
+        return true;
+    } catch (const std::exception& e) {
+        a_error = std::string("bad picture name (") + e.what() + ")";
+        return false;
+    }
 }

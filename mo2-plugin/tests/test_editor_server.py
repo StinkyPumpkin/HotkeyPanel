@@ -1,6 +1,6 @@
 """Tests for the offline editor's server (no MO2 needed). Run: python -I mo2-plugin/tests/test_editor_server.py
 Uses the page from dist/ and a temporary hotkeys.json; never touches a real one."""
-import json, os, shutil, sys, tempfile, unittest, urllib.request, urllib.error
+import json, os, shutil, sys, tempfile, unittest, urllib.parse, urllib.request, urllib.error
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'HotkeyPanelEditor'))
@@ -169,6 +169,52 @@ class Helpers(unittest.TestCase):
         finally:
             srv.stop()
             shutil.rmtree(tmp)
+
+
+    def test_import_icon(self):
+        tmp = tempfile.mkdtemp()
+        icons_write = os.path.join(tmp, 'overwrite', 'Icons')
+        existing = os.path.join(tmp, 'mod', 'Icons', 'Fly.png')   # another mod already has a Fly picture
+        os.makedirs(os.path.dirname(existing))
+        with open(existing, 'wb') as f:
+            f.write(b'\x89PNG\r\n\x1a\nold')
+        files = es.user_icon_files([os.path.join(tmp, 'mod')])
+        srv = es.EditorServer(es.Setup(page_files(), os.path.join(tmp, 'h.json'), os.path.join(tmp, 'h.json'), [], [], [], files,
+                                       icons_write=icons_write))
+
+        def send(name, data):
+            req = urllib.request.Request(srv.url() + 'api/importicon?name=' + urllib.parse.quote(name), data=data, method='POST',
+                                         headers={'Content-Type': 'application/octet-stream'})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, json.loads(e.read())
+        try:
+            png, jpg = b'\x89PNG\r\n\x1a\nnew', b'\xff\xd8\xff\xe0jpg'
+            code, r = send('Fly', png)   # name taken by the other mod -> "Fly (2)"
+            self.assertEqual((code, r['icon']['id']), (200, 'u:Fly (2).png'))
+            self.assertIn('u:Fly (2).png', [i['id'] for i in r['icons']])
+            with open(os.path.join(icons_write, 'Fly (2).png'), 'rb') as f:
+                self.assertEqual(f.read(), png)
+            self.assertEqual(get(srv.url() + 'usericons/Fly%20(2).png'), (200, png))   # served at once
+            code, r = send('../../evil:name?*', jpg)   # path and forbidden characters cleaned
+            self.assertEqual((code, r['icon']['id']), (200, 'u:evil name.jpg'))
+            self.assertTrue(os.path.isfile(os.path.join(icons_write, 'evil name.jpg')))
+            self.assertEqual(send('CON', png)[1]['icon']['id'], 'u:CON picture.png')
+            self.assertEqual(send('', png)[1]['icon']['id'], 'u:Picture.png')
+            self.assertEqual(send('x', b'GIF89a...')[0], 400)   # only PNG / JPG bytes
+            es.skyrim_running = lambda: True
+            self.assertEqual(send('y', png)[0], 409)            # never while the game runs
+            es.skyrim_running = lambda: False
+            self.assertEqual(sorted(os.listdir(icons_write)), ['CON picture.png', 'Fly (2).png', 'Picture.png', 'evil name.jpg'])
+        finally:
+            srv.stop()
+            shutil.rmtree(tmp)
+        self.assertEqual(es.clean_picture_name('a' * 70), 'a' * 60)
+        self.assertEqual(es.clean_picture_name('é' * 40), 'é' * 30)   # never half a UTF-8 letter
+        self.assertEqual(es.clean_picture_name(' . dots . '), 'dots')
+        self.assertEqual(es.clean_picture_name('..\\..\\up\\evil'), 'up evil')   # no way out of the Icons folder
 
 
 if __name__ == '__main__':

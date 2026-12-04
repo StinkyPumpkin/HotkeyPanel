@@ -35,6 +35,7 @@ namespace RemoteServer {
         std::function<void(const std::string&)> saveState;  // a tablet saved the panel state
         std::function<void(const std::string&)> move;       // "source|dik" - Move Key
         std::function<void(const std::string&)> status;     // status JSON for the Settings row
+        std::function<void()> iconsChanged;                 // --Claude 2026-12-05: a tablet added a picture
     };
 
     // Set once, before the first Configure.

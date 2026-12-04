@@ -99,8 +99,10 @@ class HotkeyPanelEditor(mobase.IPluginTool):
         write = read or os.path.join(org.overwritePath(), STATE_REL)
         keys_paths = [os.path.join(es.documents_dir(), 'My Games', 'Skyrim Special Edition', 'ControlMap_Custom.txt'),
                       org.resolvePath('Interface/Controls/PC/controlmap.txt') or '']
+        # --Claude 2026-12-05: pictures imported on the page go where MO2 puts any new file: overwrite/Icons
         return es.Setup(self._page_files(), read, write, es.read_game_keys(keys_paths), es.installed_fonts(),
-                        self._installed(), es.user_icon_files(self._data_dirs() + self._active_mod_dirs()))
+                        self._installed(), es.user_icon_files(self._data_dirs() + self._active_mod_dirs()),
+                        icons_write=os.path.join(org.overwritePath(), es.USER_ICONS_REL))
 
     def _data_dirs(self):
         try:

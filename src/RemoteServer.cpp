@@ -322,6 +322,22 @@ namespace {
             a_res.set_header("Cache-Control", "no-cache");
             a_res.set_content(data, mime);
         });
+        // --Claude 2026-12-05: Import picture... / pictures dropped on the tablet page. The page shrinks them to
+        // 512 px and sends PNG or JPG bytes (?name=<file name>); saved at the top of Data/Icons ("Your icons").
+        a_srv.Post("/api/importicon", [](const httplib::Request& a_req, httplib::Response& a_res) {
+            std::string rel, err;
+            if (!UserIcons::Save(a_req.get_param_value("name"), a_req.body, rel, err)) {
+                spdlog::warn("Remote: {} sent a picture that was not saved - {}", a_req.remote_addr, err);
+                a_res.status = 400;
+                a_res.set_content("{\"error\":" + JsonString(err) + "}", "application/json");
+                return;
+            }
+            spdlog::info("Remote: {} added the picture Icons/{} ({} KB)", a_req.remote_addr, rel, a_req.body.size() / 1024);
+            if (g_hooks.iconsChanged) g_hooks.iconsChanged();
+            a_res.set_header("Cache-Control", "no-store");
+            a_res.set_content("{\"icon\":{\"id\":" + JsonString("u:" + rel) + "},\"icons\":" + UserIcons::BuildJson(false) + "}",
+                              "application/json");
+        });
 
         a_srv.Get("/api/state", GetState);
         a_srv.Post("/api/state", PostState);

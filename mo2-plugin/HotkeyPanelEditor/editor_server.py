@@ -41,7 +41,7 @@ def file_token(path):
 class Setup:
     """Everything the server needs, worked out on MO2's own thread before the server uses it."""
 
-    def __init__(self, files, state_read, state_write, game_keys, fonts, installed=None, user_icons=None):
+    def __init__(self, files, state_read, state_write, game_keys, fonts, installed=None, user_icons=None, icons_write=''):
         self.files = files                # 'css/hkp.css' -> real path (the winning mod's file)
         self.state_read = state_read      # real path of the hotkeys.json the game would read ('' = none yet)
         self.state_write = state_write    # where a save goes (that file, or MO2's overwrite folder)
@@ -49,6 +49,7 @@ class Setup:
         self.fonts = fonts                # installed font family names
         self.installed = installed or []  # loaded plugin files and SKSE DLLs, by name (keys of removed mods hide)
         self.user_icons = user_icons or {}  # 'Combat/sword.png' -> real path: the user's own key pictures
+        self.icons_write = icons_write    # where an imported picture goes (MO2's overwrite/Icons; '' = importing off)
 
 
 class EditorServer:
@@ -112,6 +113,45 @@ class EditorServer:
                 pass
         os.replace(tmp, target)
         return 200, {'ok': True, 'token': file_token(target), 'path': target}
+
+    # ---- pictures added from the page (Import picture..., or dropped on it) ----
+    def import_icon(self, name, data):
+        """PNG or JPG bytes the page already shrank -> <icons_write>/<clean name>.png|.jpg ("Your icons").
+        Returns (http code, answer)."""
+        with self.lock:
+            s = self.setup
+        if not s.icons_write:
+            return 400, {'error': 'importing pictures is off here'}
+        if skyrim_running():
+            return 409, {'error': 'Skyrim is running - close the game first (MO2 must not get new files while it runs).'}
+        if data.startswith(b'\x89PNG\r\n\x1a\n'):
+            ext = '.png'
+        elif data[:3] == b'\xff\xd8\xff':
+            ext = '.jpg'
+        else:
+            return 400, {'error': 'not a PNG or JPG picture'}
+        if len(data) > 2 * 1024 * 1024:
+            return 400, {'error': 'bigger than 2 MB'}
+        stem = clean_picture_name(name)
+        with self.lock:
+            taken = {os.path.splitext(rel)[0].lower() for rel in self.setup.user_icons if '/' not in rel}
+            pick = None
+            for i in range(1, 1000):
+                cand = stem if i == 1 else '%s (%d)' % (stem, i)
+                if cand.lower() in taken or any(os.path.exists(os.path.join(s.icons_write, cand + x))
+                                                for x in ('.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg')):
+                    continue
+                pick = cand
+                break
+            if not pick:
+                return 400, {'error': 'no free name for ' + stem}
+            os.makedirs(s.icons_write, exist_ok=True)
+            real = os.path.join(s.icons_write, pick + ext)
+            with open(real, 'wb') as f:
+                f.write(data)
+            self.setup.user_icons[pick + ext] = real
+            icons = user_icon_list(self.setup.user_icons)
+        return 200, {'icon': {'id': 'u:' + pick + ext}, 'icons': icons}
 
     # ---- http ----
     def _handler(self):
@@ -178,7 +218,14 @@ class EditorServer:
                 return self._send(200, data, TYPES.get(os.path.splitext(real)[1].lower(), 'application/octet-stream'))
 
             def do_POST(self):
-                path = self.path.split('?', 1)[0]
+                path, _, query = self.path.partition('?')
+                if path == '/api/importicon':
+                    n = int(self.headers.get('Content-Length') or 0)
+                    if n <= 0 or n > 4 * 1024 * 1024:
+                        return self._json(413, {'error': 'no picture, or too big'})
+                    name = urllib.parse.parse_qs(query).get('name', [''])[0]
+                    code, obj = server.import_icon(name, self.rfile.read(n))
+                    return self._json(code, obj)
                 if path != '/api/state':
                     return self._send(404, 'not found', 'text/plain')
                 n = int(self.headers.get('Content-Length') or 0)
@@ -207,6 +254,21 @@ def user_icon_files(dirs):
                 if os.path.splitext(n)[1].lower() in PICTURES and 0 < os.path.getsize(real) <= 16 * 1024 * 1024:
                     out[os.path.relpath(real, root).replace(os.sep, '/')] = real
     return out
+
+
+WINDOWS_DEVICES = {'CON', 'PRN', 'AUX', 'NUL'} | {'COM%d' % i for i in range(1, 10)} | {'LPT%d' % i for i in range(1, 10)}
+
+
+def clean_picture_name(name):
+    """A file name from what the page sent (the same rules as the game's DLL): no path or forbidden characters,
+    at most 60 UTF-8 bytes, no Windows device name; empty = 'Picture'."""
+    n = re.sub(r'[\\/:*?"<>|\x00-\x1f]', ' ', str(name or ''))
+    n = re.sub(r' {2,}', ' ', n)
+    b = n.encode('utf-8')[:60]
+    n = b.decode('utf-8', 'ignore').strip(' .')
+    if n.upper() in WINDOWS_DEVICES:
+        n += ' picture'
+    return n or 'Picture'
 
 
 def user_icon_list(files):
