@@ -54,7 +54,8 @@ class HotkeyPanelEditor(mobase.IPluginTool):
         return self.description()
 
     def icon(self):
-        return QIcon()
+        # the gold key from the mod's own thumbnail (branding/hotkey_panel_thumb.png)
+        return QIcon(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'icon.png'))
 
     # ---- the files MO2 would give the game ----
     def _active_mod_dirs(self):
